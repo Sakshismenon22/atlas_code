@@ -18,16 +18,27 @@ export interface InspectedSource {
 }
 
 export const inspectedSources = new Map<string, Map<string, InspectedSource>>();
+export const inspectedSourcesByRepository = new Map<string, Map<string, InspectedSource>>();
 
-function recordSource(context: ToolContext, filePath: string, startLine: number, endLine: number) {
+function recordSource(context: ToolContext, repositoryId: string, filePath: string, startLine: number, endLine: number) {
   const sources = inspectedSources.get(context.sessionId) ?? new Map<string, InspectedSource>();
   const existing = sources.get(filePath);
-  sources.set(filePath, {
+  const source = {
     path: filePath,
     startLine: existing ? Math.min(existing.startLine, startLine) : startLine,
     endLine: existing ? Math.max(existing.endLine, endLine) : endLine,
-  });
+  };
+  sources.set(filePath, source);
   inspectedSources.set(context.sessionId, sources);
+
+  const repositorySources = inspectedSourcesByRepository.get(repositoryId) ?? new Map<string, InspectedSource>();
+  const existingRepositorySource = repositorySources.get(filePath);
+  repositorySources.set(filePath, {
+    path: filePath,
+    startLine: existingRepositorySource ? Math.min(existingRepositorySource.startLine, startLine) : startLine,
+    endLine: existingRepositorySource ? Math.max(existingRepositorySource.endLine, endLine) : endLine,
+  });
+  inspectedSourcesByRepository.set(repositoryId, repositorySources);
 }
 
 function binaryBuffer(buffer: Buffer): boolean {
@@ -134,7 +145,7 @@ export function createCodebaseTools(): ApplicationTools {
             typeof args.startLine === "number" ? args.startLine : undefined,
             typeof args.endLine === "number" ? args.endLine : undefined,
           );
-          recordSource(context, filePath, result.startLine, result.endLine);
+          recordSource(context, repositoryId, filePath, result.startLine, result.endLine);
           return result;
         },
       },
