@@ -1,17 +1,41 @@
 import path from "node:path";
+import fs from "node:fs/promises";
 import {
   Harness,
   type AgentHandle,
   type Session,
   type RunEvent,
   type RunStream,
+  type SessionRef,
 } from "@openworkerai/harness-sdk";
 import { stateDir } from "../config/index.js";
 import { createCodebaseTools, inspectedSources } from "../tools/codebaseTools.js";
+import { repositoryPath } from "../services/repositoryService.js";
 
 let harness: Harness | null = null;
 let agent: AgentHandle | null = null;
 const sessions = new Map<string, Session>();
+
+function sessionReferencePath(repositoryId: string): string {
+  return path.join(repositoryPath(repositoryId), ".openworker-session.json");
+}
+
+async function readSessionReference(repositoryId: string): Promise<SessionRef | null> {
+  try {
+    const value = JSON.parse(await fs.readFile(sessionReferencePath(repositoryId), "utf8")) as SessionRef;
+    if (!value.session_id || !value.agent) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSessionReference(repositoryId: string, reference: SessionRef): Promise<void> {
+  await fs.writeFile(
+    sessionReferencePath(repositoryId),
+    JSON.stringify(reference, null, 2),
+  );
+}
 
 function formatProviderError(providerError: { category: string; httpStatus?: number; code?: string }): string {
   if (providerError.category === "authentication") {
@@ -81,7 +105,23 @@ export async function initializeAgent(): Promise<Harness> {
 export async function getCodeExplorerSession(repositoryId: string): Promise<Session> {
   await initializeAgent();
   if (!agent) throw new Error("Code Explorer agent is unavailable.");
+
+  const existing = sessions.get(repositoryId);
+  if (existing) return existing;
+
+  const reference = await readSessionReference(repositoryId);
+  if (reference) {
+    try {
+      const resumed = await agent.resumeSession(reference);
+      sessions.set(repositoryId, resumed);
+      return resumed;
+    } catch {
+      await fs.rm(sessionReferencePath(repositoryId), { force: true }).catch(() => undefined);
+    }
+  }
+
   const session = await agent.newSession();
+  await writeSessionReference(repositoryId, session.reference());
   sessions.set(repositoryId, session);
   return session;
 }

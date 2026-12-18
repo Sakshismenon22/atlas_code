@@ -10,6 +10,8 @@ export interface RepoMetadata {
   cloned: boolean;
   fileCount: number;
   sizeBytes: number;
+  sourceType?: "github" | "zip";
+  originalFileName?: string;
 }
 
 export interface TreeEntry {
@@ -24,6 +26,27 @@ export interface SourceLine {
   text: string;
 }
 
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  sources?: Array<{ path: string; startLine: number; endLine: number }>;
+  activity?: string[];
+}
+
+export async function listRepositories(): Promise<RepoMetadata[]> {
+  const response = await fetch(`${API_BASE}/repositories`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Unable to list repositories.");
+  return data;
+}
+
+export async function readChatHistory(repositoryId: string): Promise<ChatMessage[]> {
+  const response = await fetch(`${API_BASE}/repositories/${repositoryId}/chat`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Unable to load chat history.");
+  return data;
+}
+
 export async function cloneRepository(url: string): Promise<RepoMetadata> {
   const response = await fetch(`${API_BASE}/repositories/clone`, {
     method: "POST",
@@ -32,6 +55,18 @@ export async function cloneRepository(url: string): Promise<RepoMetadata> {
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Unable to clone repository.");
+  return data;
+}
+
+export async function uploadZipRepository(file: File): Promise<RepoMetadata> {
+  const form = new FormData();
+  form.append("zip", file);
+  const response = await fetch(`${API_BASE}/repositories/upload`, {
+    method: "POST",
+    body: form,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Unable to upload project.");
   return data;
 }
 

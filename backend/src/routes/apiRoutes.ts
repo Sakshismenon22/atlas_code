@@ -1,16 +1,28 @@
 import { Router } from "express";
+import multer from "multer";
 import {
   cloneRepository,
   listProjectFiles,
   pathForRepository,
   repositoryIdFromUrl,
   repositoryPath,
+  listRepositories,
+  readChatHistory,
+  appendChatMessage,
+  uploadZipRepository,
 } from "../services/repositoryService.js";
 import fs from "node:fs/promises";
-import { maxSourceFileSizeMb } from "../config/index.js";
+import { maxRepositorySizeMb, maxSourceFileSizeMb } from "../config/index.js";
 import { runCodeQuestion, initializeAgent, shutdownAgent, streamCodeQuestion } from "../agents/codeExplorerAgent.js";
 
 export const apiRouter = Router();
+const zipUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: maxRepositorySizeMb * 1024 * 1024,
+    files: 1,
+  },
+});
 
 apiRouter.post("/repositories/clone", async (req, res) => {
   try {
@@ -19,6 +31,32 @@ apiRouter.post("/repositories/clone", async (req, res) => {
     res.json(metadata);
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : "Unable to clone repository." });
+  }
+});
+
+apiRouter.post("/repositories/upload", zipUpload.single("zip"), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: "A ZIP file is required." });
+    const metadata = await uploadZipRepository(req.file.buffer, req.file.originalname);
+    res.json(metadata);
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Unable to upload project." });
+  }
+});
+
+apiRouter.get("/repositories", async (_req, res) => {
+  try {
+    res.json(await listRepositories());
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : "Unable to list repositories." });
+  }
+});
+
+apiRouter.get("/repositories/:repositoryId/chat", async (req, res) => {
+  try {
+    res.json(await readChatHistory(req.params.repositoryId));
+  } catch (error) {
+    res.status(404).json({ error: error instanceof Error ? error.message : "Chat history not found." });
   }
 });
 
@@ -57,6 +95,12 @@ apiRouter.post("/repositories/:repositoryId/questions", async (req, res) => {
     await repositoryPath(req.params.repositoryId);
     await fs.realpath(repositoryPath(req.params.repositoryId));
     const answer = await runCodeQuestion(req.params.repositoryId, question);
+    await appendChatMessage(req.params.repositoryId, { role: "user", text: question });
+    await appendChatMessage(req.params.repositoryId, {
+      role: "assistant",
+      text: answer.finalOutput,
+      sources: answer.sources,
+    });
     res.json(answer);
   } catch (error) {
     console.error("Code Explorer question failed:", error);
@@ -72,10 +116,14 @@ apiRouter.post("/repositories/:repositoryId/questions/stream", async (req, res) 
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders();
   try {
+    await appendChatMessage(req.params.repositoryId, { role: "user", text: question });
+    const activity: string[] = [];
     const result = await streamCodeQuestion(req.params.repositoryId, question, async (event) => {
       if (event.summary?.type === "tool_started") {
+        activity.push(`Using ${String(event.summary.tool).replace("code_explorer.", "").replaceAll("_", " ")}`);
         res.write(`data: ${JSON.stringify({ type: "tool_started", tool: event.summary.tool, qualifiedName: event.summary.qualifiedName, arguments: event.summary.arguments ?? null })}\n\n`);
       } else if (event.summary?.type === "tool_finished") {
+        activity.push(`Finished ${String(event.summary.tool).replace("code_explorer.", "").replaceAll("_", " ")}`);
         res.write(`data: ${JSON.stringify({ type: "tool_finished", tool: event.summary.tool, qualifiedName: event.summary.qualifiedName })}\n\n`);
       } else if (event.summary?.type === "reasoning_delta") {
         res.write(`data: ${JSON.stringify({ type: "reasoning_delta", text: event.summary.text, kind: event.summary.kind })}\n\n`);
@@ -90,6 +138,12 @@ apiRouter.post("/repositories/:repositoryId/questions/stream", async (req, res) 
       } else if (event.summary?.type === "assistant_delta") {
         res.write(`data: ${JSON.stringify({ type: "assistant_delta", text: event.summary.text })}\n\n`);
       }
+    });
+    await appendChatMessage(req.params.repositoryId, {
+      role: "assistant",
+      text: result.finalOutput,
+      sources: result.sources,
+      activity,
     });
     res.write(`data: ${JSON.stringify({ type: "complete", finalOutput: result.finalOutput, sources: result.sources })}\n\n`);
     res.end();

@@ -1,4 +1,5 @@
 node_modules/
+backend/.openworker-state*/
 dist/
 .env
 backend/.env

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { repositoryIdFromUrl, validateGitHubUrl } from "./repositoryService.js";
+import { repositoryIdFromUrl, safeZipEntryPath, validateGitHubUrl } from "./repositoryService.js";
 
 describe("repository URL validation", () => {
   it("accepts public GitHub URLs", () => {
@@ -20,5 +20,17 @@ describe("repository URL validation", () => {
 
   it("creates stable repository identifiers", () => {
     expect(repositoryIdFromUrl("https://github.com/Owner/Repo")).toMatch(/^[a-f0-9]{16}$/);
+  });
+});
+
+describe("ZIP entry paths", () => {
+  it("accepts normal repository-relative paths", () => {
+    expect(safeZipEntryPath("src/index.ts")).toBe("src/index.ts");
+  });
+
+  it("rejects traversal and absolute paths", () => {
+    expect(safeZipEntryPath("../secret.txt")).toBeNull();
+    expect(safeZipEntryPath("/tmp/secret.txt")).toBeNull();
+    expect(safeZipEntryPath("C:\\temp\\secret.txt")).toBeNull();
   });
 });

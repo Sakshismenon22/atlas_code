@@ -21,4 +21,9 @@ describe("API routes", () => {
       .send({ question: " " });
     expect(response.status).toBe(400);
   });
+
+  it("rejects empty ZIP uploads", async () => {
+    const response = await request(app).post("/api/repositories/upload");
+    expect(response.status).toBe(400);
+  });
 });

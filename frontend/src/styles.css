@@ -21,6 +21,29 @@ button { cursor: pointer; }
 .center-panel { border-right: 1px solid #202938; background: #111827; }
 .right-panel { display: flex; flex-direction: column; border-right: 0; padding: 14px; }
 .left-panel h1 { font-size: 17px; margin: 2px 0 18px; }
+.new-chat-button {
+  width: 100%;
+  height: 34px;
+  margin-bottom: 10px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  background: #172033;
+  color: #e5e7eb;
+  font-weight: 700;
+}
+.chat-list { max-height: 150px; overflow-y: auto; margin-bottom: 10px; }
+.chat-list-item {
+  width: 100%;
+  min-height: 32px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #cbd5e1;
+  text-align: left;
+  padding: 7px 8px;
+  font-size: 12px;
+}
+.chat-list-item:hover, .chat-list-item.selected { background: #1e293b; color: #60a5fa; }
 .right-panel h2 { font-size: 16px; margin: 2px 0 12px; }
 .repo-label { display: block; color: #9ca3af; font-size: 12px; margin-bottom: 7px; }
 .clone-row { display: grid; grid-template-columns: 1fr 58px; gap: 6px; }
@@ -41,6 +64,52 @@ button { cursor: pointer; }
   font-weight: 700;
 }
 .clone-row button:disabled, .chat-input button:disabled { opacity: .45; cursor: not-allowed; }
+.upload-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+  color: #64748b;
+  font-size: 11px;
+}
+.upload-divider::before, .upload-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: #253247;
+}
+.zip-upload {
+  display: block;
+  height: 36px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  background: #111827;
+  overflow: hidden;
+}
+.zip-upload input { width: 1px; height: 1px; opacity: 0; position: absolute; }
+.zip-upload span {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 9px;
+  color: #94a3b8;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.zip-upload-button {
+  width: 100%;
+  height: 34px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 7px;
+  background: #2563eb;
+  color: white;
+  font-weight: 700;
+}
+.zip-upload-button:disabled { opacity: .45; cursor: not-allowed; }
 .loading, .panel-error { margin-top: 9px; color: #93c5fd; font-size: 12px; }
 .panel-error { color: #fca5a5; }
 .repo-status {
