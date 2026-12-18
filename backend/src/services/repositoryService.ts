@@ -4,6 +4,7 @@ import path from "node:path";
 import { constants as fsConstants } from "node:fs";
 import { spawn } from "node:child_process";
 import { workspaceRoot, cloneTimeoutMs, maxRepositorySizeMb } from "../config/index.js";
+import { Open as unzipperOpen } from "unzipper";
 
 export const excludedDirectories = new Set([
   ".git", "node_modules", "target", "dist", "build", ".next", "coverage", ".venv", "vendor",
@@ -19,6 +20,8 @@ export interface RepoMetadata {
   cloned: boolean;
   fileCount: number;
   sizeBytes: number;
+  sourceType?: "github" | "zip";
+  originalFileName?: string;
 }
 
 export interface TreeEntry {
@@ -26,6 +29,60 @@ export interface TreeEntry {
   path: string;
   type: "file" | "directory";
   children?: TreeEntry[];
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  sources?: Array<{ path: string; startLine: number; endLine: number }>;
+  activity?: string[];
+}
+
+export function chatHistoryPath(repositoryId: string): string {
+  return path.join(repositoryPath(repositoryId), ".chat-history.json");
+}
+
+export async function readChatHistory(repositoryId: string): Promise<ChatMessage[]> {
+  try {
+    const value = JSON.parse(await fs.readFile(chatHistoryPath(repositoryId), "utf8"));
+    return Array.isArray(value) ? value as ChatMessage[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function writeChatHistory(repositoryId: string, messages: ChatMessage[]): Promise<void> {
+  await fs.writeFile(chatHistoryPath(repositoryId), JSON.stringify(messages, null, 2));
+}
+
+export async function appendChatMessage(
+  repositoryId: string,
+  message: ChatMessage,
+): Promise<ChatMessage[]> {
+  const messages = await readChatHistory(repositoryId);
+  messages.push(message);
+  await writeChatHistory(repositoryId, messages);
+  return messages;
+}
+
+export async function listRepositories(): Promise<RepoMetadata[]> {
+  await fs.mkdir(workspaceRoot, { recursive: true });
+  const entries = await fs.readdir(workspaceRoot, { withFileTypes: true });
+  const repositories: RepoMetadata[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const marker = path.join(workspaceRoot, entry.name, ".codebase-explorer.json");
+    try {
+      const value = JSON.parse(await fs.readFile(marker, "utf8")) as RepoMetadata;
+      if (value.repositoryId === entry.name) repositories.push(value);
+    } catch {
+      continue;
+    }
+  }
+  repositories.sort((a, b) =>
+    a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name),
+  );
+  return repositories;
 }
 
 export function validateGitHubUrl(input: string): { owner: string; repo: string; url: string } {
@@ -122,6 +179,107 @@ async function directorySize(root: string): Promise<{ bytes: number; fileCount: 
   return { bytes, fileCount };
 }
 
+export function safeZipEntryPath(entryPath: string): string | null {
+  if (!entryPath || entryPath.includes("\0")) return null;
+  const slashNormalized = entryPath.replace(/\\/g, "/");
+  if (slashNormalized.startsWith("/") || /^[A-Za-z]:/.test(slashNormalized)) return null;
+  const normalized = slashNormalized;
+  if (/^[A-Za-z]:/.test(normalized)) return null;
+  const segments = normalized.split("/");
+  if (segments.some((segment) => segment === "..")) return null;
+  const cleaned = segments.filter((segment) => segment && segment !== ".").join("/");
+  return cleaned || null;
+}
+
+export async function uploadZipRepository(
+  buffer: Buffer,
+  originalFileName: string,
+): Promise<RepoMetadata> {
+  if (!originalFileName.toLowerCase().endsWith(".zip")) {
+    throw new Error("Only .zip archive uploads are supported.");
+  }
+  if (buffer.length > maxRepositorySizeMb * 1024 * 1024) {
+    throw new Error(`ZIP archive exceeds the ${maxRepositorySizeMb} MB limit.`);
+  }
+
+  const baseName = path.basename(originalFileName, path.extname(originalFileName))
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "uploaded-project";
+  const repositoryId = crypto
+    .createHash("sha256")
+    .update(`${baseName}:${crypto.createHash("sha256").update(buffer).digest("hex")}`)
+    .digest("hex")
+    .slice(0, 16);
+  const destination = repositoryPath(repositoryId);
+  await fs.mkdir(workspaceRoot, { recursive: true });
+
+  if (await fs.stat(destination).then(() => true).catch(() => false)) {
+    const marker = path.join(destination, ".codebase-explorer.json");
+    if (await fs.stat(marker).then(() => true).catch(() => false)) {
+      const { bytes, fileCount } = await directorySize(destination);
+      const existing = JSON.parse(await fs.readFile(marker, "utf8")) as RepoMetadata;
+      return { ...existing, cloned: false, fileCount, sizeBytes: bytes };
+    }
+  }
+
+  await fs.rm(destination, { recursive: true, force: true });
+  await fs.mkdir(destination, { recursive: true });
+
+  try {
+    const directory = await unzipperOpen.buffer(buffer);
+    let totalSize = 0;
+    let fileCount = 0;
+
+    for (const entry of directory.files) {
+      if (entry.type !== "File") continue;
+      const relativePath = safeZipEntryPath(entry.path);
+      if (!relativePath) throw new Error(`Unsafe ZIP entry path: ${entry.path}`);
+
+      const mode = ((entry.vars?.externalAttributes ?? 0) >>> 16) & 0o170000;
+      if (mode === 0o120000) throw new Error(`Symbolic links are not allowed: ${entry.path}`);
+
+      const uncompressedSize = entry.vars?.uncompressedSize ?? 0;
+      if (uncompressedSize > maxRepositorySizeMb * 1024 * 1024) {
+        throw new Error(`A ZIP entry exceeds the ${maxRepositorySizeMb} MB limit.`);
+      }
+      totalSize += uncompressedSize;
+      if (totalSize > maxRepositorySizeMb * 1024 * 1024) {
+        throw new Error(`Extracted project exceeds the ${maxRepositorySizeMb} MB limit.`);
+      }
+      fileCount++;
+      if (fileCount > 100_000) throw new Error("ZIP archive contains too many files.");
+
+      const absolute = path.resolve(destination, ...relativePath.split("/"));
+      if (absolute !== destination && !absolute.startsWith(destination + path.sep)) {
+        throw new Error(`Unsafe ZIP entry path: ${entry.path}`);
+      }
+      await fs.mkdir(path.dirname(absolute), { recursive: true });
+      await fs.writeFile(absolute, await entry.buffer());
+    }
+  } catch (error) {
+    await fs.rm(destination, { recursive: true, force: true });
+    throw error;
+  }
+
+  const { bytes, fileCount } = await directorySize(destination);
+  const metadata: RepoMetadata = {
+    repositoryId,
+    name: baseName,
+    owner: "Local Upload",
+    url: "",
+    localPath: destination,
+    defaultBranch: null,
+    cloned: true,
+    fileCount,
+    sizeBytes: bytes,
+    sourceType: "zip",
+    originalFileName,
+  };
+  await fs.writeFile(path.join(destination, ".codebase-explorer.json"), JSON.stringify(metadata, null, 2));
+  return metadata;
+}
+
 export async function cloneRepository(input: string): Promise<RepoMetadata> {
   const { owner, repo, url } = validateGitHubUrl(input);
   const repositoryId = crypto.createHash("sha256").update(`${owner}/${repo}`.toLowerCase()).digest("hex").slice(0, 16);
@@ -142,6 +300,7 @@ export async function cloneRepository(input: string): Promise<RepoMetadata> {
         cloned: false,
         fileCount,
         sizeBytes: bytes,
+        sourceType: "github",
       };
     }
   }
@@ -170,6 +329,7 @@ export async function cloneRepository(input: string): Promise<RepoMetadata> {
     cloned: true,
     fileCount,
     sizeBytes: bytes,
+    sourceType: "github",
   };
   await fs.writeFile(path.join(destination, ".codebase-explorer.json"), JSON.stringify(metadata, null, 2));
   return metadata;

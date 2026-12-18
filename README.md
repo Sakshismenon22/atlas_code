@@ -88,6 +88,15 @@ The backend uses `http://localhost:3001` and the Vite server proxies `/api` to i
 3. Expand directories and select source files.
 4. Ask a question in the Code Explorer Agent panel.
 
+You can also create a chat from a local project:
+
+1. Select **＋ New Chat**.
+2. Choose a `.zip` file under **Upload ZIP**.
+3. Select **Upload ZIP**.
+
+Local uploads use the same file explorer, source viewer, chat history, and
+OpenWorker session reuse as GitHub repositories.
+
 Example questions:
 
 - What does this application do?
@@ -99,6 +108,12 @@ Example questions:
 - Explain this function step by step.
 
 Tool activity appears above each agent response. Agent sources are generated only from files inspected through `read_source_file`; selecting a source opens it in the center viewer.
+
+## Session reuse
+
+OpenWorker session references are stored inside each cloned repository as
+`.openworker-session.json`. The backend reuses the live session for consecutive
+questions and resumes the captured reference after a backend restart.
 
 ## Tests
 

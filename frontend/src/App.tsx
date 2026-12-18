@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileTree } from "./components/FileTree";
 import { SourceViewer } from "./components/SourceViewer";
-import { cloneRepository, readFile, type RepoMetadata, type SourceLine } from "./services/api";
-
-interface ChatMessage {
-  role: "user" | "assistant";
-  text: string;
-  sources?: Array<{ path: string; startLine: number; endLine: number }>;
-  activity?: string[];
-}
+import {
+  cloneRepository,
+  uploadZipRepository,
+  listRepositories,
+  readChatHistory,
+  readFile,
+  type RepoMetadata,
+  type SourceLine,
+  type ChatMessage,
+} from "./services/api";
 
 export function App() {
   const [url, setUrl] = useState("");
@@ -21,6 +23,41 @@ export function App() {
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
+  const [repositories, setRepositories] = useState<RepoMetadata[]>([]);
+  const [zipFile, setZipFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    listRepositories()
+      .then((items) => {
+        setRepositories(items);
+        if (items.length > 0) void selectRepository(items[0]);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "Unable to load repositories."));
+  }, []);
+
+  async function selectRepository(nextRepository: RepoMetadata) {
+    setRepository(nextRepository);
+    setSelectedPath(null);
+    setSourceLines([]);
+    setSourceError("");
+    try {
+      setMessages(await readChatHistory(nextRepository.repositoryId));
+    } catch (err) {
+      setMessages([]);
+      setError(err instanceof Error ? err.message : "Unable to load chat history.");
+    }
+  }
+
+  function startNewChat() {
+    setRepository(null);
+    setRepositories((current) => current);
+    setUrl("");
+    setMessages([]);
+    setSelectedPath(null);
+    setSourceLines([]);
+    setSourceError("");
+    setError("");
+  }
 
   async function handleClone() {
     setLoading(true);
@@ -30,8 +67,34 @@ export function App() {
     try {
       const result = await cloneRepository(url);
       setRepository(result);
+      setRepositories((current) => {
+        const others = current.filter((item) => item.repositoryId !== result.repositoryId);
+        return [result, ...others];
+      });
+      setMessages(await readChatHistory(result.repositoryId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to clone repository.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleZipUpload() {
+    if (!zipFile) return;
+    setLoading(true);
+    setError("");
+    setSelectedPath(null);
+    setSourceLines([]);
+    try {
+      const result = await uploadZipRepository(zipFile);
+      setRepository(result);
+      setRepositories((current) => {
+        const others = current.filter((item) => item.repositoryId !== result.repositoryId);
+        return [result, ...others];
+      });
+      setMessages(await readChatHistory(result.repositoryId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to upload project.");
     } finally {
       setLoading(false);
     }
@@ -138,12 +201,44 @@ export function App() {
     <main className="dashboard">
       <aside className="left-panel panel">
         <h1>Codebase Explorer</h1>
+        <button className="new-chat-button" onClick={startNewChat}>＋ New Chat</button>
+        {repositories.length > 0 && (
+          <div className="chat-list">
+            <div className="explorer-title">Existing chats</div>
+            {repositories.map((item) => (
+              <button
+                key={item.repositoryId}
+                className={`chat-list-item ${repository?.repositoryId === item.repositoryId ? "selected" : ""}`}
+                onClick={() => void selectRepository(item)}
+              >
+                <strong>{item.owner}/{item.name}</strong>
+              </button>
+            ))}
+          </div>
+        )}
         <label className="repo-label" htmlFor="repo-url">GitHub repository URL</label>
         <div className="clone-row">
           <input id="repo-url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repository" />
           <button onClick={handleClone} disabled={loading || !url.trim()}>{loading ? "Cloning..." : "Clone"}</button>
         </div>
-        {loading && <div className="loading">Cloning repository...</div>}
+        <div className="upload-divider"><span>or upload locally</span></div>
+        <label className="zip-upload" htmlFor="zip-file">
+          <input
+            id="zip-file"
+            type="file"
+            accept=".zip,application/zip"
+            onChange={(event) => setZipFile(event.target.files?.[0] ?? null)}
+          />
+          <span>{zipFile ? zipFile.name : "Choose ZIP folder"}</span>
+        </label>
+        <button
+          className="zip-upload-button"
+          onClick={handleZipUpload}
+          disabled={loading || !zipFile}
+        >
+          {loading ? "Uploading..." : "Upload ZIP"}
+        </button>
+        {loading && <div className="loading">Loading project...</div>}
         {error && <div className="panel-error">{error}</div>}
         {repository && (
           <>
